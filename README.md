@@ -16,6 +16,7 @@ writes tests that prove the fix works, and tells you how fast your code really i
 | 💡 | **Learning mode** | Three hints, from gentle to specific, that lead you to the bug yourself. The fix stays locked until you ask for it. |
 | 🪄 | **Verified AI fix** | A corrected version that keeps your style, shown as a diff with every change explained, and checked by the compiler before you see it. |
 | 🧪 | **Tests that prove it** | Gemini writes test cases; they run against **your original code and the fixed code** side by side (for example 0/5 vs 5/5). |
+| 💬 | **AI tutor chat** | Ask anything about the code in your editor ("why does line 3 crash?", "explain this loop"). In learning mode the tutor guides you with questions instead of handing over the answer. |
 | ⚡ | **Complexity feedback** | Big-O time and space, the exact bottlenecks, a faster version when one exists, and real metrics (cyclomatic complexity, maintainability index) for Python. |
 | ▶️ | **Run anywhere** | Python runs **in your browser** (WebAssembly). Java and C run with the computer's own compilers, or with Judge0 online. Program input (stdin) is supported. |
 | 📊 | **History & progress** | Every review is saved in your browser, with stats: languages, your most common mistakes, hints used, fixes proven by tests. Open any review to see its results again. |
@@ -25,9 +26,9 @@ writes tests that prove the fix works, and tells you how fast your code really i
 |---|---|---|
 | ![Hints](docs/screenshots/hints.jpg) | ![Fix](docs/screenshots/fix.jpg) | ![Tests](docs/screenshots/tests.jpg) |
 
-| Analysis | History (dark theme) |
-|---|---|
-| ![Analysis](docs/screenshots/analysis.jpg) | ![History](docs/screenshots/history-dark.jpg) |
+| Analysis | AI tutor chat | History (dark theme) |
+|---|---|---|
+| ![Analysis](docs/screenshots/analysis.jpg) | ![Chat](docs/screenshots/chat.jpg) | ![History](docs/screenshots/history-dark.jpg) |
 
 ## How code is run
 
@@ -148,7 +149,7 @@ codemind-ai/
 │   │   ├── main.py           app, CORS, /api/health
 │   │   ├── config.py         settings from .env / environment
 │   │   ├── schemas.py        request and response models
-│   │   ├── routes/           review.py (analyze, hints, fix, tests, complexity), execution.py (run)
+│   │   ├── routes/           review.py (analyze, hints, fix, tests, complexity, chat), execution.py (run)
 │   │   └── services/         analysis.py, ai.py (Gemini), runner.py (local + Judge0), languages.py
 │   ├── api/index.py          Vercel entry point
 │   └── tests/                pytest suite
@@ -172,6 +173,7 @@ codemind-ai/
 | POST | `/api/fix` | Fixed code + changes, compiler-validated |
 | POST | `/api/tests` | AI-generated test cases |
 | POST | `/api/complexity` | Big-O, bottlenecks, faster version, metrics |
+| POST | `/api/chat` | Tutor chat about the current code |
 | POST | `/api/run` | Run code with stdin |
 | POST | `/api/run-tests` | Run code against test cases |
 

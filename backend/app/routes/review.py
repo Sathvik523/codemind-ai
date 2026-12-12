@@ -1,4 +1,4 @@
-"""Code review endpoints: analyze, hints (learning mode), fix, tests and complexity."""
+"""Code review endpoints: analyze, hints (learning mode), fix, tests, complexity and chat."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from fastapi.concurrency import run_in_threadpool
 
 from ..schemas import (
     AnalyzeResponse,
+    ChatRequest,
+    ChatResponse,
     CodeRequest,
     ComplexityResponse,
     FixRequest,
@@ -116,3 +118,15 @@ async def complexity(req: CodeRequest) -> ComplexityResponse:
         complexity=result, metrics=metrics, maintainability=maintainability,
         ai_status=status, ai_message=message,
     )
+
+
+@router.post("/chat", response_model=ChatResponse)
+async def chat(req: ChatRequest) -> ChatResponse:
+    messages = [m.model_dump() for m in req.messages]
+    result, status, message = await run_in_threadpool(
+        _ai,
+        lambda: ai.chat(req.language, req.code, messages, learning=req.learning,
+                        analysis_summary=req.analysis_summary),
+    )
+    return ChatResponse(reply=result or "", ai_status=status, ai_message=message)
+

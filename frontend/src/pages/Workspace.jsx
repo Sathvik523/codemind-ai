@@ -5,6 +5,7 @@ import {
   GraduationCap,
   Lightbulb,
   LoaderCircle,
+  MessagesSquare,
   Play,
   ScanSearch,
   Shuffle,
@@ -16,6 +17,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import Page from '../components/Page.jsx'
 import AnalysisPanel from '../components/workspace/AnalysisPanel.jsx'
+import ChatPanel from '../components/workspace/ChatPanel.jsx'
 import CodeEditor from '../components/workspace/CodeEditor.jsx'
 import ComplexityPanel from '../components/workspace/ComplexityPanel.jsx'
 import FixPanel from '../components/workspace/FixPanel.jsx'
@@ -42,6 +44,7 @@ const TABS = [
   { id: 'tests', label: 'Tests', icon: FlaskConical },
   { id: 'complexity', label: 'Complexity', icon: Gauge },
   { id: 'output', label: 'Output', icon: Terminal },
+  { id: 'chat', label: 'Chat', icon: MessagesSquare },
 ]
 
 function readDrafts() {
@@ -102,6 +105,8 @@ export default function Workspace() {
   const [tests, setTests] = useState(initial.saved.tests ?? null)
   const [testProgress, setTestProgress] = useState(0)
   const [complexity, setComplexity] = useState(initial.saved.complexity ?? null)
+  const [chat, setChat] = useState(initial.saved.chat ?? [])
+  const [chatError, setChatError] = useState(null)
   const [run, setRun] = useState(null)
 
   const editorRef = useRef(null)
@@ -122,13 +127,13 @@ export default function Workspace() {
   const testsDone = tests && !busy.tests
   const lastSavedRef = useRef(null)
   useEffect(() => {
-    const saved = { analysis, hints, fix, tests: testsDone ? tests : null, complexity }
+    const saved = { analysis, hints, fix, tests: testsDone ? tests : null, complexity, chat }
     const json = JSON.stringify(saved)
     if (lastSavedRef.current === null) lastSavedRef.current = json // what we loaded: nothing new
     if (!entryRef.current || json === lastSavedRef.current) return
     lastSavedRef.current = json
     saveEntry(entryRef.current, { saved })
-  }, [analysis, hints, fix, tests, testsDone, complexity])
+  }, [analysis, hints, fix, tests, testsDone, complexity, chat])
 
   useEffect(() => {
     if (language === 'python') warmUpPython()
@@ -150,6 +155,8 @@ export default function Workspace() {
     setTests(null)
     setComplexity(null)
     setRun(null)
+    setChat([])
+    setChatError(null)
     entryRef.current = null
   }, [])
 
@@ -381,6 +388,33 @@ export default function Workspace() {
         : null,
   }
 
+  // ---- Chat: the AI always sees the code that is in the editor right now.
+  async function askChat(messages) {
+    setChatError(null)
+    setBusy((b) => ({ ...b, chat: true }))
+    try {
+      const data = await api.chat({
+        language,
+        code,
+        learning,
+        messages: messages.slice(-20).map(({ role, content }) => ({ role, content })),
+        analysis_summary: analysis?.code === code ? analysis.summary : undefined,
+      })
+      if (data.ai_status === 'success') setChat([...messages, { role: 'assistant', content: data.reply }])
+      else setChatError(data.ai_message || 'The AI could not answer. Please try again.')
+    } catch (err) {
+      setChatError(err.message || 'Something went wrong.')
+    } finally {
+      setBusy((b) => ({ ...b, chat: false }))
+    }
+  }
+
+  const sendChat = (text) => {
+    const next = [...chat, { role: 'user', content: text }]
+    setChat(next)
+    askChat(next)
+  }
+
   const panels = {
     analysis: (
       <AnalysisPanel
@@ -447,6 +481,20 @@ export default function Workspace() {
         stale={run?.code && run.code !== code}
         runnerNote={runnerNote}
         onRun={() => runProgram()}
+      />
+    ),
+    chat: (
+      <ChatPanel
+        messages={chat}
+        busy={busy.chat}
+        error={chatError}
+        learning={learning}
+        onSend={sendChat}
+        onRetry={() => askChat(chat)}
+        onClear={() => {
+          setChat([])
+          setChatError(null)
+        }}
       />
     ),
   }

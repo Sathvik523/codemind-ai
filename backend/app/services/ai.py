@@ -69,8 +69,19 @@ def _friendly(exc: Exception) -> str:
     return "The AI service is unavailable right now. Please try again shortly."
 
 
-def generate_json(prompt: str, *, max_tokens: int = 2048, temperature: float = 0.2) -> dict[str, Any]:
-    """Ask Gemini for a JSON object, trying fallback models if the configured one is unavailable."""
+def _generate(
+    contents: Any,
+    *,
+    system: str | None = None,
+    json_mode: bool,
+    max_tokens: int,
+    temperature: float,
+    parse: Any = None,
+) -> Any:
+    """Call Gemini, trying fallback models if the configured one is unavailable.
+
+    With `parse`, the answer text is passed through it (one retry if it raises AIError).
+    """
     if not is_configured():
         raise AIUnavailable()
 
@@ -83,23 +94,25 @@ def generate_json(prompt: str, *, max_tokens: int = 2048, temperature: float = 0
     )
     models = [settings.gemini_model] + [m for m in FALLBACK_MODELS if m != settings.gemini_model]
     config = types.GenerateContentConfig(
+        system_instruction=system,
         temperature=temperature,
         max_output_tokens=max_tokens,
-        response_mime_type="application/json",
+        response_mime_type="application/json" if json_mode else None,
         thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL),
     )
+    handle = parse or (lambda text: text)
 
     last_exc: Exception | None = None
     for model in models:
         for cfg in (config, config.model_copy(update={"thinking_config": None})):
             try:
-                response = client.models.generate_content(model=model, contents=prompt, config=cfg)
+                response = client.models.generate_content(model=model, contents=contents, config=cfg)
                 try:
-                    return _extract_json(response.text or "")
+                    return handle(response.text or "")
                 except AIError:
                     # One retry for an unreadable answer before giving up.
-                    response = client.models.generate_content(model=model, contents=prompt, config=cfg)
-                    return _extract_json(response.text or "")
+                    response = client.models.generate_content(model=model, contents=contents, config=cfg)
+                    return handle(response.text or "")
             except AIError:
                 raise
             except Exception as exc:  # noqa: BLE001 - classify and maybe retry
@@ -112,6 +125,23 @@ def generate_json(prompt: str, *, max_tokens: int = 2048, temperature: float = 0
                     continue  # maybe the model rejects thinking settings: retry without them
                 break  # try the next model
     raise AIError(_friendly(last_exc or Exception("unknown")))
+
+
+def generate_json(prompt: str, *, max_tokens: int = 2048, temperature: float = 0.2) -> dict[str, Any]:
+    """Ask Gemini for a JSON object."""
+    return _generate(prompt, json_mode=True, max_tokens=max_tokens, temperature=temperature, parse=_extract_json)
+
+
+def generate_text(contents: Any, *, system: str, max_tokens: int = 1200, temperature: float = 0.4) -> str:
+    """Ask Gemini for a free-text (Markdown) answer."""
+
+    def parse(text: str) -> str:
+        if not text.strip():
+            raise AIError("The AI returned an empty answer. Please try again.")
+        return text.strip()
+
+    return _generate(contents, system=system, json_mode=False, max_tokens=max_tokens,
+                     temperature=temperature, parse=parse)
 
 
 def _code_block(language: str, code: str, label: str = "CODE") -> str:
@@ -279,3 +309,38 @@ Answer with JSON only:
         return Complexity(**{k: v for k, v in data.items() if k in Complexity.model_fields})
     except (ValidationError, TypeError) as exc:
         raise AIError("The AI returned an incomplete complexity report. Please try again.") from exc
+
+
+# ---------------------------------------------------------------- chat
+
+CHAT_HISTORY_LIMIT = 12
+
+
+def chat(language: str, code: str, messages: list[dict[str, str]], *, learning: bool,
+         analysis_summary: str | None = None) -> str:
+    """Answer the student's latest message about their current code."""
+    rules = (
+        "LEARNING MODE IS ON: do not write the corrected program or a full solution, and do not "
+        "show the fixed line. Guide the student with questions, hints and concepts; tiny examples "
+        "that are not their code are fine. If they insist, tell them to use the Fix tab."
+        if learning
+        else "You may show corrected code when it helps; keep snippets short and focused."
+    )
+    code_part = _code_block(language, code, "STUDENT'S CURRENT CODE") if code.strip() else "The editor is empty.\n"
+    summary_part = f"Latest analysis summary: {analysis_summary}\n" if analysis_summary else ""
+    system = f"""You are CodeMind AI, a friendly programming tutor inside a code-review app for students
+learning Python, Java and C. Answer questions about the student's code below (it is the code in
+their editor right now, so it may have changed since earlier messages).
+- Be clear and encouraging. Keep answers short (under about 150 words) unless they ask for more.
+- Use Markdown: short paragraphs, bullet lists, `inline code`, and fenced code blocks with a language tag.
+- Refer to line numbers when you talk about their code, but never copy the "  3 | " line-number prefixes into code blocks.
+- {rules}
+- If a question is not about programming, answer briefly and steer back to their code.
+
+{code_part}{summary_part}"""
+    contents = [
+        {"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+        for m in messages[-CHAT_HISTORY_LIMIT:]
+    ]
+    return generate_text(contents, system=system)
+

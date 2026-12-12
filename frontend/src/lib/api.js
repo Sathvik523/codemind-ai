@@ -46,6 +46,7 @@ export const api = {
   fix: (body) => request('/api/fix', { method: 'POST', body }),
   tests: (body) => request('/api/tests', { method: 'POST', body }),
   complexity: (body) => request('/api/complexity', { method: 'POST', body }),
+  chat: (body) => request('/api/chat', { method: 'POST', body }),
   run: (body) => request('/api/run', { method: 'POST', body, timeoutMs: 60000 }),
   runTests: (body) => request('/api/run-tests', { method: 'POST', body, timeoutMs: 120000 }),
 }

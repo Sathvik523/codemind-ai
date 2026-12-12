@@ -184,3 +184,39 @@ class RunTestsResponse(BaseModel):
     total: int
     results: list[TestResult]
     runner: Literal["local", "judge0", "none"]
+
+
+# ---------- Chat ----------
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=8000)
+
+
+class ChatRequest(BaseModel):
+    language: Language
+    code: str = ""
+    messages: list[ChatMessage] = Field(min_length=1, max_length=40)
+    learning: bool = False
+    analysis_summary: Optional[str] = Field(default=None, max_length=2000)
+
+    @field_validator("code")
+    @classmethod
+    def _limit_size(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > settings.max_code_bytes:
+            raise ValueError(f"Code is larger than the {settings.max_code_bytes // 1024} KB limit.")
+        return value
+
+    @field_validator("messages")
+    @classmethod
+    def _ends_with_user(cls, value: list[ChatMessage]) -> list[ChatMessage]:
+        if value[-1].role != "user":
+            raise ValueError("The last message must be from the user.")
+        return value
+
+
+class ChatResponse(BaseModel):
+    reply: str
+    ai_status: Literal["success", "unconfigured", "error"]
+    ai_message: Optional[str] = None
+

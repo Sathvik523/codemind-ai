@@ -25,7 +25,7 @@ const FEATURES = [
   {
     icon: Lightbulb,
     title: 'Learning mode',
-    text: 'Step-by-step hints that lead you to the bug yourself. The full fix stays hidden until you ask for it.',
+    text: 'Step-by-step hints and an AI tutor chat that lead you to the bug yourself. The full fix stays hidden until you ask.',
     isNew: true,
   },
   {

@@ -272,3 +272,53 @@ def test_local_runner_off_switch(client):
     with patch.dict(os.environ, {"LOCAL_RUNNER": "off"}):
         data = client.post("/api/run", json={"language": "python", "code": "print(1)"}).json()
     assert data["status"] == "unavailable"
+
+
+# ---------------------------------------------------------------- chat
+
+def _chat(client, **extra):
+    body = {"language": "python", "code": BUGGY, "messages": [{"role": "user", "content": "Why does it crash?"}]}
+    body.update(extra)
+    return client.post("/api/chat", json=body)
+
+
+def test_chat_unconfigured(client):
+    data = _chat(client).json()
+    assert data["ai_status"] == "unconfigured" and data["reply"] == ""
+
+
+def test_chat_validation(client):
+    bad = {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]}
+    assert _chat(client, **bad).status_code == 422  # last message must be the user's
+    assert _chat(client, messages=[]).status_code == 422
+    assert _chat(client, code="").status_code == 200  # an empty editor is allowed
+
+
+def test_chat_sends_code_history_and_learning_rules(client):
+    captured = {}
+
+    def fake(contents, *, system, **_):
+        captured.update(contents=contents, system=system)
+        return "Look at line 3."
+
+    history = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "Hello!"},
+        {"role": "user", "content": "Why does it crash?"},
+    ]
+    with patch.object(ai, "is_configured", return_value=True), patch.object(ai, "generate_text", side_effect=fake):
+        data = _chat(client, messages=history, learning=True, analysis_summary="Off-by-one").json()
+    assert data == {"reply": "Look at line 3.", "ai_status": "success", "ai_message": None}
+    assert [c["role"] for c in captured["contents"]] == ["user", "model", "user"]
+    assert "range(len(prices) + 1)" in captured["system"]  # current code is included
+    assert "LEARNING MODE IS ON" in captured["system"] and "Off-by-one" in captured["system"]
+
+    with patch.object(ai, "generate_text", side_effect=fake):
+        _chat(client, learning=False)
+    assert "LEARNING MODE IS ON" not in captured["system"]
+
+
+def test_chat_ai_error(client):
+    with patch.object(ai, "generate_text", side_effect=ai.AIError("Gemini's rate limit was reached.")):
+        data = _chat(client).json()
+    assert data["ai_status"] == "error" and "rate limit" in data["ai_message"]
