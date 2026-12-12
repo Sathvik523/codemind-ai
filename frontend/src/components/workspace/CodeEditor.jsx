@@ -129,6 +129,21 @@ export default CodeEditor
 
 export function CodeDiff({ language, original, modified, height = 320 }) {
   const [theme] = useTheme()
+  const diffRef = useRef(null)
+
+  // Monaco throws "TextModel got disposed before DiffEditorWidget model got reset" when the
+  // wrapper disposes the models first. We keep them, and dispose them after the editor is gone.
+  useEffect(
+    () => () => {
+      const models = diffRef.current?.getModel()
+      setTimeout(() => {
+        models?.original?.dispose()
+        models?.modified?.dispose()
+      }, 0)
+    },
+    [],
+  )
+
   return (
     <div className="diff-wrap" style={{ height }}>
       <DiffEditor
@@ -138,6 +153,11 @@ export function CodeDiff({ language, original, modified, height = 320 }) {
         modified={modified}
         theme={theme === 'dark' ? 'codemind-dark' : 'codemind-light'}
         beforeMount={defineThemes}
+        onMount={(editor) => {
+          diffRef.current = editor
+        }}
+        keepCurrentOriginalModel
+        keepCurrentModifiedModel
         loading={<Loading />}
         options={{
           ...BASE_OPTIONS,
