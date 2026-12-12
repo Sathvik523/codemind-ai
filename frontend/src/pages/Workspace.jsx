@@ -1,6 +1,7 @@
 import {
   FileUp,
   FlaskConical,
+  FolderGit2,
   Gauge,
   GraduationCap,
   Lightbulb,
@@ -21,6 +22,7 @@ import ChatPanel from '../components/workspace/ChatPanel.jsx'
 import CodeEditor from '../components/workspace/CodeEditor.jsx'
 import ComplexityPanel from '../components/workspace/ComplexityPanel.jsx'
 import FixPanel from '../components/workspace/FixPanel.jsx'
+import GitHubDialog from '../components/workspace/GitHubDialog.jsx'
 import HintsPanel from '../components/workspace/HintsPanel.jsx'
 import OutputPanel from '../components/workspace/OutputPanel.jsx'
 import TestsPanel from '../components/workspace/TestsPanel.jsx'
@@ -107,6 +109,7 @@ export default function Workspace() {
   const [complexity, setComplexity] = useState(initial.saved.complexity ?? null)
   const [chat, setChat] = useState(initial.saved.chat ?? [])
   const [chatError, setChatError] = useState(null)
+  const [githubOpen, setGithubOpen] = useState(false)
   const [run, setRun] = useState(null)
 
   const editorRef = useRef(null)
@@ -548,6 +551,9 @@ export default function Workspace() {
                 <FileUp size={15} /> Open file
               </button>
               <input ref={fileRef} type="file" accept=".py,.java,.c,.h" hidden onChange={openFile} />
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setGithubOpen(true)} title="Create a GitHub repository with this code">
+                <FolderGit2 size={15} /> Save to GitHub
+              </button>
             </div>
           </div>
 
@@ -615,6 +621,19 @@ export default function Workspace() {
           </div>
         </section>
       </div>
+      <GitHubDialog
+        open={githubOpen}
+        onClose={() => setGithubOpen(false)}
+        github={health.data?.github}
+        language={language}
+        code={code}
+        title={guessTitle(language, code)}
+        analysis={analysis?.code === code ? analysis : null}
+        fix={currentFix && currentFix.validation !== 'invalid' ? currentFix : null}
+        tests={tests?.code === code || !tests?.code ? tests : null}
+        complexity={complexity?.code === code ? complexity : null}
+        getEntryId={() => entryRef.current}
+      />
     </Page>
   )
 }

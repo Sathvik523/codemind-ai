@@ -19,6 +19,7 @@ writes tests that prove the fix works, and tells you how fast your code really i
 | 💬 | **AI tutor chat** | Ask anything about the code in your editor ("why does line 3 crash?", "explain this loop"). In learning mode the tutor guides you with questions instead of handing over the answer. |
 | ⚡ | **Complexity feedback** | Big-O time and space, the exact bottlenecks, a faster version when one exists, and real metrics (cyclomatic complexity, maintainability index) for Python. |
 | ▶️ | **Run anywhere** | Python runs **in your browser** (WebAssembly). Java and C run with the computer's own compilers, or with Judge0 online. Program input (stdin) is supported. |
+| 📁 | **Save to GitHub** | One click creates a new repository in *your own* GitHub account with the code (original or fixed) and a README report of the review, fix, test results and complexity. You sign in on github.com; CodeMind never sees your password and doesn't keep access. |
 | 📊 | **History & progress** | Every review is saved in your browser, with stats: languages, your most common mistakes, hints used, fixes proven by tests. Open any review to see its results again. |
 | 🌓 | Light & dark theme, file upload, keyboard shortcuts (`Ctrl+Enter` run, `Ctrl+Shift+Enter` analyze). |
 
@@ -99,6 +100,8 @@ npm run dev
 | `CORS_ORIGIN_REGEX` | No | Extra allowed origins as a regex, e.g. Vercel preview URLs. |
 | `LOCAL_RUNNER` | No | `on` (default) uses this computer's compilers; always off on Vercel. |
 | `JUDGE0_API_KEY` | On Vercel, for Java/C | Free key from [Judge0 CE on RapidAPI](https://rapidapi.com/judge0-official/api/judge0-ce). |
+| `GITHUB_CLIENT_ID` | For Save to GitHub | From your GitHub OAuth app (see below). |
+| `GITHUB_CLIENT_SECRET` | For Save to GitHub | From your GitHub OAuth app. Server only, never put it in the frontend. |
 | `RUN_TIMEOUT_SECONDS` | No | Time limit for one program run (default 6). |
 
 `.env` files are git-ignored. **Never commit API keys.**
@@ -117,6 +120,7 @@ one for the frontend.
 3. **Environment Variables:**
    - `GEMINI_API_KEY` = your key
    - `JUDGE0_API_KEY` = your RapidAPI key (to run Java and C online)
+   - `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` (optional, for Save to GitHub, see below)
    - `CORS_ORIGINS` = the frontend address from step 2, e.g. `https://codemind-ai.vercel.app` (no trailing slash; you can add it after step 2 and redeploy)
 4. Deploy, then open `https://<your-backend>.vercel.app/api/health`. It should show `"status":"ok"` and `"ai":{"configured":true,...}`.
 
@@ -129,6 +133,19 @@ one for the frontend.
 
 If you change `VITE_API_BASE_URL`, redeploy the frontend (Vite reads it at build time).
 If you change `CORS_ORIGINS`, redeploy the backend.
+
+### Setting up Save to GitHub (free)
+
+1. On GitHub: **Settings → Developer settings → OAuth Apps → New OAuth App**.
+2. **Homepage URL:** your frontend address, e.g. `https://codemind-ai.vercel.app`.
+3. **Authorization callback URL:** the same address followed by `/github/callback`,
+   e.g. `https://codemind-ai.vercel.app/github/callback` (it must match exactly).
+4. Click **Register application**, then **Generate a new client secret**.
+5. In the **backend** Vercel project, add `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, then redeploy.
+   `/api/health` should show `"github":{"configured":true,...}`.
+
+For local use, make a second OAuth app with the callback `http://localhost:5173/github/callback`
+(an OAuth app has one callback URL) and put its values in `backend/.env`.
 
 ### Getting a Judge0 key (free)
 
@@ -174,6 +191,7 @@ codemind-ai/
 | POST | `/api/tests` | AI-generated test cases |
 | POST | `/api/complexity` | Big-O, bottlenecks, faster version, metrics |
 | POST | `/api/chat` | Tutor chat about the current code |
+| POST | `/api/github/publish` | Create a repository in the user's GitHub account and upload the files |
 | POST | `/api/run` | Run code with stdin |
 | POST | `/api/run-tests` | Run code against test cases |
 

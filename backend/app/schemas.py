@@ -220,3 +220,34 @@ class ChatResponse(BaseModel):
     ai_status: Literal["success", "unconfigured", "error"]
     ai_message: Optional[str] = None
 
+
+
+# ---------- GitHub ----------
+
+class RepoFile(BaseModel):
+    path: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$")
+    content: str = Field(max_length=200_000)
+
+    @field_validator("path")
+    @classmethod
+    def _no_dot_dirs(cls, value: str) -> str:
+        if any(part in {".", ".."} for part in value.split("/")) or value.startswith(".git/"):
+            raise ValueError("Invalid file path.")
+        return value
+
+
+class GitHubPublishRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=200)  # one-time code from GitHub's sign-in
+    redirect_uri: str = Field(pattern=r"^https?://[^/]+/github/callback$")
+    repo_name: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=300)
+    private: bool = False
+    files: list[RepoFile] = Field(min_length=1, max_length=10)
+
+
+class GitHubPublishResponse(BaseModel):
+    url: str
+    owner: str
+    name: str
+    private: bool
+    files: list[str]

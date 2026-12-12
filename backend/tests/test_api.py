@@ -386,3 +386,101 @@ def test_busy_retry_then_fallback_and_quota_skip(monkeypatch):
     with pytest.raises(ai.AIError, match="quota"):
         ai.generate_json("x")
     ai._exhausted_until.clear()
+
+
+# ---------------------------------------------------------------- GitHub
+
+import httpx  # noqa: E402
+
+from app.services import github  # noqa: E402
+
+PUBLISH = {
+    "code": "one-time-code",
+    "redirect_uri": "https://codemind.example/github/callback",
+    "repo_name": "average scores!",
+    "description": "Saved from CodeMind AI",
+    "private": False,
+    "files": [{"path": "main.py", "content": "print('hi')\n"}, {"path": "README.md", "content": "# Hi\n"}],
+}
+
+
+def _fake_github(monkeypatch, *, taken=0, token_error=None, upload_status=201):
+    """Install a fake GitHub. `taken` = how many name attempts already exist."""
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path, request.headers.get("authorization")))
+        if request.url.path == "/login/oauth/access_token":
+            if token_error:
+                return httpx.Response(200, json={"error": token_error})
+            return httpx.Response(200, json={"access_token": "gho_secret_token", "scope": "public_repo"})
+        if request.url.path == "/user/repos":
+            import json as _json
+
+            name = _json.loads(request.content)["name"]
+            if len([c for c in calls if c[1] == "/user/repos"]) <= taken:
+                return httpx.Response(422, json={"errors": [{"message": "name already exists on this account"}]})
+            return httpx.Response(201, json={"name": name, "owner": {"login": "student"}, "private": False,
+                                             "html_url": f"https://github.com/student/{name}"})
+        if "/contents/" in request.url.path:
+            return httpx.Response(upload_status, json={})
+        return httpx.Response(404)
+
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "client-id")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "client-secret")
+    monkeypatch.setattr(github, "_client", lambda: httpx.Client(transport=httpx.MockTransport(handler), headers=github.HEADERS))
+    return calls
+
+
+def test_github_not_configured(client):
+    response = client.post("/api/github/publish", json=PUBLISH)
+    assert response.status_code == 400 and "isn't set up" in response.json()["detail"]
+    health = client.get("/api/health").json()
+    assert health["github"] == {"configured": False, "client_id": None}
+
+
+def test_github_publish_creates_repo_and_uploads(client, monkeypatch):
+    calls = _fake_github(monkeypatch)
+    response = client.post("/api/github/publish", json=PUBLISH)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data == {"url": "https://github.com/student/average-scores", "owner": "student",
+                    "name": "average-scores", "private": False, "files": ["main.py", "README.md"]}
+    assert [c[1] for c in calls] == ["/login/oauth/access_token", "/user/repos",
+                                     "/repos/student/average-scores/contents/main.py",
+                                     "/repos/student/average-scores/contents/README.md"]
+    assert all(c[2] == "Bearer gho_secret_token" for c in calls[1:])
+    assert "gho_secret_token" not in response.text  # the token never goes back to the browser
+    assert client.get("/api/health").json()["github"] == {"configured": True, "client_id": "client-id"}
+
+
+def test_github_name_taken_gets_suffix(client, monkeypatch):
+    _fake_github(monkeypatch, taken=2)
+    data = client.post("/api/github/publish", json=PUBLISH).json()
+    assert data["name"] == "average-scores-3"
+
+
+def test_github_errors(client, monkeypatch):
+    _fake_github(monkeypatch, token_error="bad_verification_code")
+    r = client.post("/api/github/publish", json=PUBLISH)
+    assert r.status_code == 400 and "expired" in r.json()["detail"]
+
+    _fake_github(monkeypatch, upload_status=409)
+    r = client.post("/api/github/publish", json=PUBLISH)
+    assert r.status_code == 400 and "uploading main.py failed" in r.json()["detail"]
+
+    _fake_github(monkeypatch, taken=10)
+    r = client.post("/api/github/publish", json=PUBLISH)
+    assert r.status_code == 400 and "choose another name" in r.json()["detail"]
+
+
+def test_github_validation(client):
+    bad_path = {**PUBLISH, "files": [{"path": "../evil.py", "content": "x"}]}
+    assert client.post("/api/github/publish", json=bad_path).status_code == 422
+    bad_git = {**PUBLISH, "files": [{"path": ".git/config", "content": "x"}]}
+    assert client.post("/api/github/publish", json=bad_git).status_code == 422
+    bad_redirect = {**PUBLISH, "redirect_uri": "https://evil.example/steal"}
+    assert client.post("/api/github/publish", json=bad_redirect).status_code == 422
+    assert client.post("/api/github/publish", json={**PUBLISH, "files": []}).status_code == 422
+    assert github.clean_repo_name("  My Cool Project!! ") == "My-Cool-Project"
+    assert github.clean_repo_name("???") == "codemind-project"

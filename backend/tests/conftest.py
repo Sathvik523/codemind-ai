@@ -1,4 +1,4 @@
-"""Test setup: never call the real Gemini or Judge0 services."""
+"""Test setup: never call the real Gemini, Judge0 or GitHub services."""
 
 import os
 import sys
@@ -8,6 +8,8 @@ from pathlib import Path
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["GOOGLE_API_KEY"] = ""
 os.environ["JUDGE0_API_KEY"] = ""
+os.environ["GITHUB_CLIENT_ID"] = ""
+os.environ["GITHUB_CLIENT_SECRET"] = ""
 os.environ["LOCAL_RUNNER"] = "on"
 os.environ.pop("VERCEL", None)
 os.environ.pop("HOSTED", None)

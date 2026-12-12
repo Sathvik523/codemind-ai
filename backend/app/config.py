@@ -72,6 +72,27 @@ class Settings:
         return bool(self.judge0_api_key) or "rapidapi.com" not in self.judge0_url
 
     @property
+    def github_client_id(self) -> str:
+        return os.getenv("GITHUB_CLIENT_ID", "").strip()
+
+    @property
+    def github_client_secret(self) -> str:
+        return os.getenv("GITHUB_CLIENT_SECRET", "").strip()
+
+    @property
+    def github_url(self) -> str:
+        """github.com, or a GitHub Enterprise address."""
+        return os.getenv("GITHUB_URL", "https://github.com").rstrip("/")
+
+    @property
+    def github_api_url(self) -> str:
+        return os.getenv("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+
+    @property
+    def github_configured(self) -> bool:
+        return bool(self.github_client_id and self.github_client_secret)
+
+    @property
     def run_timeout_seconds(self) -> int:
         return _int("RUN_TIMEOUT_SECONDS", 6, 1, 20)
 

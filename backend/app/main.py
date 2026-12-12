@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import run_in_threadpool
 
 from .config import settings
-from .routes import execution, review
+from .routes import execution, github, review
 from .services import ai, runner
 from .services.languages import gcc_available, java_available
 
@@ -27,6 +27,7 @@ app.add_middleware(
 
 app.include_router(review.router)
 app.include_router(execution.router)
+app.include_router(github.router)
 
 
 @app.get("/", include_in_schema=False)
@@ -49,6 +50,8 @@ def _health() -> dict:
         },
         "compilers": {"java": java_available(), "c": gcc_available()},
         "judge0": {"configured": settings.judge0_configured},
+        # The client id is public (it appears in the GitHub sign-in URL); the secret never leaves the server.
+        "github": {"configured": settings.github_configured, "client_id": settings.github_client_id or None},
         "limits": {"max_code_bytes": settings.max_code_bytes, "run_timeout_seconds": settings.run_timeout_seconds},
     }
 

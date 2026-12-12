@@ -233,6 +233,11 @@ export default function HistoryPage() {
                     </span>
                   )}
                   {e.complexity && <span className="badge neutral mono">{e.complexity.time}</span>}
+                  {e.github && (
+                    <a className="badge info" href={e.github.url} target="_blank" rel="noreferrer" title={e.github.name}>
+                      On GitHub
+                    </a>
+                  )}
                 </div>
               </div>
               <div className="entry-actions">
