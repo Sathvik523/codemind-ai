@@ -1,0 +1,281 @@
+"""Google Gemini features: explanations, hints, fixes, test cases and complexity."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+
+from pydantic import ValidationError
+
+from ..config import settings
+from ..schemas import Complexity, Diagnostic, Hint, Issue, TestCase
+
+log = logging.getLogger("codemind.ai")
+
+FALLBACK_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite")
+LANGUAGE_NAMES = {"python": "Python 3", "java": "Java", "c": "C (C11)"}
+
+
+class AIUnavailable(Exception):
+    """Raised when no API key is configured."""
+
+
+class AIError(Exception):
+    """Raised when Gemini fails or returns something unusable. The message is user-friendly."""
+
+
+def is_configured() -> bool:
+    return bool(settings.gemini_api_key)
+
+
+# ---------------------------------------------------------------- core call
+
+def _extract_json(text: str) -> dict[str, Any]:
+    text = (text or "").strip()
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    if fenced:
+        text = fenced.group(1).strip()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start == -1 or end <= start:
+            raise AIError("The AI returned an unreadable answer. Please try again.") from None
+        try:
+            data = json.loads(text[start : end + 1])
+        except json.JSONDecodeError:
+            raise AIError("The AI returned an unreadable answer. Please try again.") from None
+    if isinstance(data, list):
+        # Some answers wrap the object in a list ([{...}]) or give the bare list instead of
+        # {"tests": [...]}: unwrap the first case, keep the second under "_list".
+        if len(data) == 1 and isinstance(data[0], dict) and not {"name", "level", "title"} & data[0].keys():
+            return data[0]
+        return {"_list": data}
+    if not isinstance(data, dict):
+        raise AIError("The AI returned an unexpected answer. Please try again.")
+    return data
+
+
+def _friendly(exc: Exception) -> str:
+    text = str(exc)
+    if "API_KEY_INVALID" in text or "API key not valid" in text or "PERMISSION_DENIED" in text:
+        return "The Gemini API key was rejected. Check GEMINI_API_KEY in backend/.env (or on Vercel)."
+    if "429" in text or "RESOURCE_EXHAUSTED" in text:
+        return "Gemini's rate limit was reached. Wait a minute and try again."
+    if "timed out" in text.lower() or "timeout" in text.lower():
+        return "Gemini took too long to answer. Please try again."
+    return "The AI service is unavailable right now. Please try again shortly."
+
+
+def generate_json(prompt: str, *, max_tokens: int = 2048, temperature: float = 0.2) -> dict[str, Any]:
+    """Ask Gemini for a JSON object, trying fallback models if the configured one is unavailable."""
+    if not is_configured():
+        raise AIUnavailable()
+
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(
+        api_key=settings.gemini_api_key,
+        http_options=types.HttpOptions(timeout=settings.ai_timeout_ms),
+    )
+    models = [settings.gemini_model] + [m for m in FALLBACK_MODELS if m != settings.gemini_model]
+    config = types.GenerateContentConfig(
+        temperature=temperature,
+        max_output_tokens=max_tokens,
+        response_mime_type="application/json",
+        thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL),
+    )
+
+    last_exc: Exception | None = None
+    for model in models:
+        for cfg in (config, config.model_copy(update={"thinking_config": None})):
+            try:
+                response = client.models.generate_content(model=model, contents=prompt, config=cfg)
+                try:
+                    return _extract_json(response.text or "")
+                except AIError:
+                    # One retry for an unreadable answer before giving up.
+                    response = client.models.generate_content(model=model, contents=prompt, config=cfg)
+                    return _extract_json(response.text or "")
+            except AIError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - classify and maybe retry
+                last_exc = exc
+                text = str(exc)
+                log.warning("Gemini call failed (%s): %s", model, text[:300])
+                if "API_KEY_INVALID" in text or "API key not valid" in text:
+                    raise AIError(_friendly(exc)) from exc
+                if ("400" in text or "INVALID_ARGUMENT" in text) and cfg is config:
+                    continue  # maybe the model rejects thinking settings: retry without them
+                break  # try the next model
+    raise AIError(_friendly(last_exc or Exception("unknown")))
+
+
+def _code_block(language: str, code: str, label: str = "CODE") -> str:
+    numbered = "\n".join(f"{i:>4} | {line}" for i, line in enumerate(code.splitlines(), 1))
+    return f"{label} ({LANGUAGE_NAMES[language]}), with line numbers:\n{numbered}\n"
+
+
+def _diag_text(diagnostics: list[Diagnostic]) -> str:
+    if not diagnostics:
+        return "Tool diagnostics: none."
+    lines = [f"- line {d.line} [{d.source}, {d.severity}]: {d.message}" for d in diagnostics[:40]]
+    return "Tool diagnostics:\n" + "\n".join(lines)
+
+
+def _strip_fence(code: str | None) -> str | None:
+    if not code:
+        return code
+    m = re.match(r"^\s*```[\w+-]*\n(.*?)\n?```\s*$", code, re.S)
+    return m.group(1) if m else code
+
+
+# ---------------------------------------------------------------- features
+
+def explain(language: str, code: str, diagnostics: list[Diagnostic]) -> tuple[str, list[Issue]]:
+    prompt = f"""You are CodeMind AI, a friendly code reviewer for students.
+Review the program below. Use the tool diagnostics, and also find logic errors, likely runtime
+errors (index out of range, division by zero, null/None use, infinite loops, overflow, memory bugs),
+and bad practices. Do not invent problems; if the code is correct, return an empty issues list.
+
+{_code_block(language, code)}
+{_diag_text(diagnostics)}
+
+Answer with JSON only:
+{{
+  "summary": "one or two plain sentences about the code's overall state",
+  "issues": [
+    {{"line": <line number or null>, "severity": "error|warning|info",
+      "category": "Syntax|Runtime|Logic|Style|Security|Performance",
+      "title": "short title", "explanation": "what is wrong and why, in simple words"}}
+  ]
+}}
+List the most important issues first (at most 8)."""
+    data = generate_json(prompt, max_tokens=2048)
+    issues = []
+    for item in data.get("issues") or data.get("_list") or []:
+        try:
+            issues.append(Issue(**item))
+        except (ValidationError, TypeError):
+            continue
+    return str(data.get("summary") or "Review complete."), issues
+
+
+def hints(language: str, code: str, diagnostics: list[Diagnostic]) -> list[Hint]:
+    prompt = f"""You are a patient programming tutor. The student's program below has a problem.
+Write exactly 3 hints that lead the student to find and fix the most important problem themselves.
+- Hint 1: a gentle nudge about WHERE to look (no solution).
+- Hint 2: a guiding question about WHAT is wrong.
+- Hint 3: a precise pointer to the fix, still without writing the corrected code.
+Never include corrected code. If the program has no real problem, say so and give 3 tips to improve it.
+
+{_code_block(language, code)}
+{_diag_text(diagnostics)}
+
+Answer with JSON only:
+{{"hints": [{{"level": 1, "title": "short title", "text": "the hint"}}, ...]}}"""
+    data = generate_json(prompt, max_tokens=1200, temperature=0.4)
+    result = []
+    for i, item in enumerate((data.get("hints") or data.get("_list") or [])[:3], 1):
+        if isinstance(item, dict) and item.get("text"):
+            result.append(Hint(level=i, title=str(item.get("title") or f"Hint {i}"), text=str(item["text"])))
+    if not result:
+        raise AIError("The AI did not return any hints. Please try again.")
+    return result
+
+
+def fix(language: str, code: str, diagnostics: list[Diagnostic]) -> tuple[str, str, list[str]]:
+    prompt = f"""You are CodeMind AI. Correct the program below.
+Fix every real bug (syntax, runtime and logic) while keeping the program's intent, structure, names,
+input/output format and comments. Do not add new features. Return the COMPLETE corrected program.
+
+{_code_block(language, code)}
+{_diag_text(diagnostics)}
+
+Answer with JSON only:
+{{
+  "fixed_code": "the complete corrected program, plain text, no line numbers, no markdown fences",
+  "summary": "one or two sentences describing the fix",
+  "changes": ["each change, e.g. 'Line 3: loop now stops at len(prices) to avoid IndexError'"]
+}}"""
+    data = generate_json(prompt, max_tokens=8192)
+    fixed = _strip_fence(data.get("fixed_code"))
+    if not fixed or not str(fixed).strip():
+        raise AIError("The AI did not return corrected code. Please try again.")
+    fixed = str(fixed)
+    # Keep the original's final newline so the diff doesn't show a fake change on the last line.
+    if code.endswith("\n") and not fixed.endswith("\n"):
+        fixed += "\n"
+    elif not code.endswith("\n"):
+        fixed = fixed.rstrip("\n")
+    changes = [str(c) for c in (data.get("changes") or []) if str(c).strip()]
+    return fixed, str(data.get("summary") or "Corrected the program."), changes
+
+
+def tests(language: str, code: str, fixed_code: str | None) -> tuple[list[TestCase], bool]:
+    reference = (
+        _code_block(language, fixed_code, "CORRECTED VERSION (use it to understand the intended behaviour)")
+        if fixed_code
+        else ""
+    )
+    prompt = f"""You are a software tester. Write test cases for the program below, based on what the
+program is clearly MEANT to do (its intended, correct behaviour - not its bugs).
+Each test gives the exact text sent to standard input and the exact standard output a CORRECT
+program prints. Compute expected outputs carefully, step by step, matching the program's print
+format exactly (spacing, punctuation, number formatting such as 80.0 vs 80).
+- If the program reads input, write {settings.max_tests - 1} varied tests including edge cases.
+- If the program reads NO input, write exactly 1 test with empty stdin.
+
+{_code_block(language, code, "PROGRAM")}
+{reference}
+Answer with JSON only:
+{{
+  "reads_input": true or false,
+  "tests": [{{"name": "short name", "stdin": "input text (use \\n between lines)",
+              "expected_output": "exact expected stdout", "explanation": "what this test checks"}}]
+}}"""
+    data = generate_json(prompt, max_tokens=4096, temperature=0.1)
+    cases = []
+    for i, item in enumerate((data.get("tests") or data.get("_list") or [])[: settings.max_tests], 1):
+        if not isinstance(item, dict) or item.get("expected_output") is None:
+            continue
+        cases.append(
+            TestCase(
+                name=str(item.get("name") or f"Test {i}"),
+                stdin=str(item.get("stdin") or ""),
+                expected_output=str(item["expected_output"]),
+                explanation=str(item.get("explanation") or ""),
+            )
+        )
+    if not cases:
+        raise AIError("The AI did not return any test cases. Please try again.")
+    return cases, bool(data.get("reads_input", any(c.stdin for c in cases)))
+
+
+def complexity(language: str, code: str) -> Complexity:
+    prompt = f"""You are an algorithms teacher. Analyse the time and space complexity of the program
+below in Big-O notation, in terms of its input size (say what n means).
+Name the bottlenecks. If a meaningfully faster or leaner version exists, give the complete improved
+program (same input/output behaviour); otherwise set improved_code to null.
+
+{_code_block(language, code)}
+
+Answer with JSON only:
+{{
+  "time": "e.g. O(n^2)", "space": "e.g. O(n)",
+  "explanation": "2-4 simple sentences: what n is and why the complexity is what it is",
+  "bottlenecks": ["line X: nested loop over the list", ...],
+  "improved_code": "complete improved program or null",
+  "improved_time": "e.g. O(n) or null", "improved_space": "or null",
+  "improvement_notes": "what changed and why it is faster, or null"
+}}"""
+    data = generate_json(prompt, max_tokens=6144)
+    try:
+        data["improved_code"] = _strip_fence(data.get("improved_code"))
+        data["bottlenecks"] = [str(b) for b in data.get("bottlenecks") or []]
+        return Complexity(**{k: v for k, v in data.items() if k in Complexity.model_fields})
+    except (ValidationError, TypeError) as exc:
+        raise AIError("The AI returned an incomplete complexity report. Please try again.") from exc

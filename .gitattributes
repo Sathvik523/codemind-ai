@@ -1,0 +1,13 @@
+# Normalize line endings in the repository.
+* text=auto eol=lf
+
+# Windows batch files must keep CRLF or cmd.exe can misread labels and goto.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Shell scripts must keep LF.
+*.sh text eol=lf
+
+*.png binary
+*.jpg binary
+*.ico binary
