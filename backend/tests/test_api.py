@@ -322,3 +322,67 @@ def test_chat_ai_error(client):
     with patch.object(ai, "generate_text", side_effect=ai.AIError("Gemini's rate limit was reached.")):
         data = _chat(client).json()
     assert data["ai_status"] == "error" and "rate limit" in data["ai_message"]
+
+
+# ---------------------------------------------------------------- Gemini errors and fallback
+
+QUOTA_DAY = Exception("429 RESOURCE_EXHAUSTED. {'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'retryDelay': '120s'}")
+QUOTA_MIN = Exception("429 RESOURCE_EXHAUSTED. {'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier'}")
+BUSY = Exception("503 UNAVAILABLE. This model is currently experiencing high demand.")
+
+
+def test_error_classification_and_priority():
+    assert ai._kind(QUOTA_DAY) == "daily_quota"
+    assert ai._kind(QUOTA_MIN) == "rate_limit"
+    assert ai._kind(BUSY) == "busy"
+    assert ai._retry_seconds(QUOTA_DAY) == 120
+    # Flash out of daily quota, Lite busy: tell the user about the quota, not "unavailable".
+    assert "quota" in ai._best_message([QUOTA_DAY, BUSY])
+    assert "busy" in ai._best_message([BUSY])
+
+
+class _FakeModels:
+    def __init__(self, script):
+        self.script, self.calls = script, []
+
+    def generate_content(self, *, model, contents, config):
+        self.calls.append(model)
+        outcome = self.script[model].pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return type("R", (), {"text": outcome})()
+
+
+def _fake_client(script):
+    models = _FakeModels(script)
+    return models, type("C", (), {"__init__": lambda self, **_: None, "models": models})
+
+
+def test_busy_retry_then_fallback_and_quota_skip(monkeypatch):
+    import google.genai
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setattr(ai.time, "sleep", lambda _s: None)
+    ai._exhausted_until.clear()
+
+    # Lite busy twice -> fall back to Flash, which answers.
+    models, client = _fake_client({"gemini-3.5-flash-lite": [BUSY, BUSY], "gemini-3.5-flash": ['{"ok": 1}']})
+    monkeypatch.setattr(google.genai, "Client", client)
+    assert ai.generate_json("x") == {"ok": 1}
+    assert models.calls == ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.5-flash"]
+
+    # Lite out of daily quota -> remembered and skipped on the next request.
+    models, client = _fake_client({"gemini-3.5-flash-lite": [QUOTA_DAY], "gemini-3.5-flash": ['{"a": 1}', '{"b": 2}']})
+    monkeypatch.setattr(google.genai, "Client", client)
+    assert ai.generate_json("x") == {"a": 1}
+    assert ai.generate_json("x") == {"b": 2}
+    assert models.calls == ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.5-flash"]
+
+    # Everything failing -> the most useful message.
+    ai._exhausted_until.clear()
+    models, client = _fake_client({"gemini-3.5-flash-lite": [BUSY, BUSY], "gemini-3.5-flash": [QUOTA_DAY]})
+    monkeypatch.setattr(google.genai, "Client", client)
+    with pytest.raises(ai.AIError, match="quota"):
+        ai.generate_json("x")
+    ai._exhausted_until.clear()

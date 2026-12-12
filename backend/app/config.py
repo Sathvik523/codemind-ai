@@ -36,7 +36,7 @@ class Settings:
 
     @property
     def gemini_model(self) -> str:
-        return os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.5-flash"
+        return os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.5-flash-lite"
 
     @property
     def ai_timeout_ms(self) -> int:

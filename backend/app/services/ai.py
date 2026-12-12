@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from typing import Any
 
 from pydantic import ValidationError
@@ -14,7 +15,8 @@ from ..schemas import Complexity, Diagnostic, Hint, Issue, TestCase
 
 log = logging.getLogger("codemind.ai")
 
-FALLBACK_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite")
+# Lite first: on the free tier it has far more daily quota than Flash.
+FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash")
 LANGUAGE_NAMES = {"python": "Python 3", "java": "Java", "c": "C (C11)"}
 
 
@@ -58,15 +60,56 @@ def _extract_json(text: str) -> dict[str, Any]:
     return data
 
 
-def _friendly(exc: Exception) -> str:
+def _kind(exc: Exception) -> str:
+    """Classify a Gemini error: key, daily_quota, rate_limit, busy, timeout or other."""
     text = str(exc)
     if "API_KEY_INVALID" in text or "API key not valid" in text or "PERMISSION_DENIED" in text:
-        return "The Gemini API key was rejected. Check GEMINI_API_KEY in backend/.env (or on Vercel)."
+        return "key"
     if "429" in text or "RESOURCE_EXHAUSTED" in text:
-        return "Gemini's rate limit was reached. Wait a minute and try again."
+        return "daily_quota" if "PerDay" in text else "rate_limit"
+    if "503" in text or "UNAVAILABLE" in text or "overloaded" in text.lower() or "high demand" in text.lower():
+        return "busy"
     if "timed out" in text.lower() or "timeout" in text.lower():
-        return "Gemini took too long to answer. Please try again."
-    return "The AI service is unavailable right now. Please try again shortly."
+        return "timeout"
+    return "other"
+
+
+MESSAGES = {
+    "key": "The Gemini API key was rejected. Check GEMINI_API_KEY in backend/.env (or on Vercel).",
+    "daily_quota": "Today's free Gemini quota is used up. It resets every day; to keep going now, "
+    "use a key with billing enabled or set GEMINI_MODEL to a model with quota left.",
+    "rate_limit": "Gemini's rate limit was reached. Wait a minute and try again.",
+    "busy": "Gemini is very busy right now. Please try again in a few seconds.",
+    "timeout": "Gemini took too long to answer. Please try again.",
+    "other": "The AI service is unavailable right now. Please try again shortly.",
+}
+# When several models fail, report the most useful reason.
+PRIORITY = ("key", "daily_quota", "rate_limit", "busy", "timeout", "other")
+
+
+def _friendly(exc: Exception) -> str:
+    return MESSAGES[_kind(exc)]
+
+
+def _best_message(errors: list[Exception]) -> str:
+    kinds = {_kind(e) for e in errors} or {"other"}
+    return MESSAGES[next(k for k in PRIORITY if k in kinds)]
+
+
+# Models whose daily free quota ran out: skip them until the quota resets (per server instance).
+_exhausted_until: dict[str, float] = {}
+
+
+def _retry_seconds(exc: Exception, default: float = 3600.0) -> float:
+    match = re.search(r"retryDelay'?\"?:\s*'?\"?(\d+)s", str(exc))
+    return float(match.group(1)) if match else default
+
+
+def _models_to_try() -> list[str]:
+    models = [settings.gemini_model] + [m for m in FALLBACK_MODELS if m != settings.gemini_model]
+    now = time.time()
+    available = [m for m in models if _exhausted_until.get(m, 0) <= now]
+    return available or models  # if everything looks exhausted, try anyway (quotas may have reset)
 
 
 def _generate(
@@ -92,7 +135,6 @@ def _generate(
         api_key=settings.gemini_api_key,
         http_options=types.HttpOptions(timeout=settings.ai_timeout_ms),
     )
-    models = [settings.gemini_model] + [m for m in FALLBACK_MODELS if m != settings.gemini_model]
     config = types.GenerateContentConfig(
         system_instruction=system,
         temperature=temperature,
@@ -102,29 +144,43 @@ def _generate(
     )
     handle = parse or (lambda text: text)
 
-    last_exc: Exception | None = None
-    for model in models:
-        for cfg in (config, config.model_copy(update={"thinking_config": None})):
+    def call(model: str, cfg: Any) -> Any:
+        response = client.models.generate_content(model=model, contents=contents, config=cfg)
+        try:
+            return handle(response.text or "")
+        except AIError:
+            # One retry for an unreadable answer before giving up.
+            response = client.models.generate_content(model=model, contents=contents, config=cfg)
+            return handle(response.text or "")
+
+    errors: list[Exception] = []
+    for model in _models_to_try():
+        cfg = config
+        busy_retried = False
+        while True:
             try:
-                response = client.models.generate_content(model=model, contents=contents, config=cfg)
-                try:
-                    return handle(response.text or "")
-                except AIError:
-                    # One retry for an unreadable answer before giving up.
-                    response = client.models.generate_content(model=model, contents=contents, config=cfg)
-                    return handle(response.text or "")
+                return call(model, cfg)
             except AIError:
                 raise
             except Exception as exc:  # noqa: BLE001 - classify and maybe retry
-                last_exc = exc
+                errors.append(exc)
+                kind = _kind(exc)
+                log.warning("Gemini call failed (%s, %s): %s", model, kind, str(exc)[:300])
+                if kind == "key":
+                    raise AIError(MESSAGES["key"]) from exc
+                if kind == "daily_quota":
+                    _exhausted_until[model] = time.time() + _retry_seconds(exc)
+                    break  # next model
+                if kind == "busy" and not busy_retried:
+                    busy_retried = True
+                    time.sleep(1.5)  # short spikes in demand usually pass quickly
+                    continue
                 text = str(exc)
-                log.warning("Gemini call failed (%s): %s", model, text[:300])
-                if "API_KEY_INVALID" in text or "API key not valid" in text:
-                    raise AIError(_friendly(exc)) from exc
                 if ("400" in text or "INVALID_ARGUMENT" in text) and cfg is config:
+                    cfg = config.model_copy(update={"thinking_config": None})
                     continue  # maybe the model rejects thinking settings: retry without them
-                break  # try the next model
-    raise AIError(_friendly(last_exc or Exception("unknown")))
+                break  # next model
+    raise AIError(_best_message(errors))
 
 
 def generate_json(prompt: str, *, max_tokens: int = 2048, temperature: float = 0.2) -> dict[str, Any]:

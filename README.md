@@ -94,7 +94,7 @@ npm run dev
 | Variable | Needed | Meaning |
 |---|---|---|
 | `GEMINI_API_KEY` | Yes | Google Gemini key for all AI features. |
-| `GEMINI_MODEL` | No | Default `gemini-3.5-flash`; `gemini-3.5-flash-lite` is faster. |
+| `GEMINI_MODEL` | No | Default `gemini-3.5-flash-lite` (fast, more free quota). `gemini-3.5-flash` is the backup; on the free tier it allows only a few requests per day. |
 | `CORS_ORIGINS` | On Vercel | Website addresses allowed to call the API (comma-separated). |
 | `CORS_ORIGIN_REGEX` | No | Extra allowed origins as a regex, e.g. Vercel preview URLs. |
 | `LOCAL_RUNNER` | No | `on` (default) uses this computer's compilers; always off on Vercel. |
@@ -190,6 +190,7 @@ GitHub Actions runs both on **Windows and Ubuntu** for every push.
 
 | Problem | Fix |
 |---|---|
+| "Today's free Gemini quota is used up" | The free tier has a daily request limit per model. Wait for the reset, or use a key with billing enabled in Google AI Studio. |
 | Navbar says **AI key missing** | Add `GEMINI_API_KEY` to `backend/.env` and restart. |
 | Navbar says **Server offline** | The backend window is closed or crashed; run `start.bat` again and read the backend window. |
 | "Python was not found" on Windows | Reinstall Python with *Add python.exe to PATH*, or turn off the Microsoft Store "python" alias (Settings → Apps → App execution aliases). |
